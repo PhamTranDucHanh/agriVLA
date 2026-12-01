@@ -68,6 +68,9 @@
 !agri-soybean-vla/configs/
 !agri-soybean-vla/configs/*.yaml
 !agri-soybean-vla/configs/*.json
+!agri-soybean-vla/configs/coreiot/
+!agri-soybean-vla/configs/coreiot/*.js
+!agri-soybean-vla/configs/coreiot/*.patch
 !agri-soybean-vla/schemas/
 !agri-soybean-vla/schemas/*.schema.json
 !agri-soybean-vla/examples/
