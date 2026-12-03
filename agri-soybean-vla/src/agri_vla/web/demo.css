@@ -40,6 +40,9 @@ main { width: min(1180px, calc(100% - 30px)); margin: 28px auto 70px; }
 .drop-zone { position: relative; display: grid; min-height: 220px; place-items: center; overflow: hidden; cursor: pointer; }
 .drop-zone input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .drop-zone img { position: absolute; width: 100%; height: 100%; object-fit: cover; }
+.camera-feed { cursor: default; background: #000; }
+.camera-feed img { object-fit: contain; }
+.camera-feed .placeholder { color: #fff; }
 .placeholder { z-index: 1; padding: 24px; color: var(--muted); text-align: center; }
 .placeholder strong { display: block; margin-bottom: 4px; color: var(--ink); }
 .zone-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px; border-top: 1px solid var(--line); }
@@ -57,6 +60,7 @@ textarea:focus { border-color: var(--forest-2); box-shadow: 0 0 0 3px #1b4d3a18;
 .run span { margin-left: 12px; }
 .form-error { margin: 12px 0 0; color: var(--red); font-weight: 700; }
 .valves { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.live-results .valves[hidden] { display: none; }
 .valve { padding: 18px; border: 1px solid var(--line); border-radius: 14px; background: #f8faf5; }
 .valve-head { display: flex; align-items: center; justify-content: space-between; }
 .valve h3 { margin: 0; }
@@ -68,6 +72,7 @@ textarea:focus { border-color: var(--forest-2); box-shadow: 0 0 0 3px #1b4d3a18;
 .raw-result { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
 .raw-result > div { padding: 13px; border-radius: 10px; background: #eef2e8; }
 .raw-result span { display: block; margin-bottom: 5px; color: var(--muted); font-size: 11px; font-weight: 800; text-transform: uppercase; }
+.live-results .raw-result code { overflow-wrap: anywhere; }
 code { color: var(--forest-2); font-weight: 750; }
 footer { display: flex; justify-content: space-between; padding: 22px max(22px, calc((100vw - 1180px) / 2)); border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }

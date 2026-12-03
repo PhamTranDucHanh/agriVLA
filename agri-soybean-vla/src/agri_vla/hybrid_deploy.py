@@ -18,7 +18,7 @@ from uuid import uuid4
 
 from .coreiot import CoreIoTPublisher
 from .dataset import require
-from .demo_server import handler_for
+from .demo_server import decode_image, handler_for
 from .deploy_log import configure, log
 from .preflight import project_root
 
@@ -88,6 +88,31 @@ def image_kib(value):
     return round(max(0, (len(value) - comma - 1) * 3 // 4 - padding) / 1024, 1)
 
 
+def predict_empty_instruction(model, images):
+    """Use the loaded Hybrid pipeline after its nonempty-text input check."""
+    from hybrid import compose
+
+    require(isinstance(images, list) and len(images) == 3, "Cần đúng ba ảnh theo thứ tự vùng 1, 2, 3")
+    arrays = [decode_image(image) for image in images]
+    text_features = model.text.pool([""])[0]
+    request_id = model._predict(model._standardize(text_features, model.text_weights), model.text_weights)[0]
+    image_features = model.vision.pool(arrays)
+    wilt = model._predict(model._standardize(image_features, model.vision_weights), model.vision_weights)
+    return compose(model.manifest, model.fold, wilt, model.manifest["labels"][request_id])
+
+
+def start_publisher():
+    try:
+        publisher = CoreIoTPublisher.from_environment(ROOT)
+        if publisher:
+            publisher.start()
+        return publisher
+    except Exception as error:
+        log("MQTT", "setup_failed", level=logging.WARNING, error=type(error).__name__,
+            dependency="paho-mqtt==2.1.0")
+        return None
+
+
 class HybridRuntime:
     def __init__(self, publisher=None):
         self.status = "loading"
@@ -127,7 +152,7 @@ class HybridRuntime:
             "mqtt": self.publisher.status_payload() if self.publisher else {"status": "disabled"},
         }
 
-    def predict(self, payload):
+    def predict(self, payload, *, allow_empty_instruction=False):
         require(self.status == "ready", "Model chưa sẵn sàng. Hãy đợi trạng thái READY.")
         inference_id = TRACE.get() or uuid4().hex
         prompt = payload.get("instruction") if isinstance(payload, dict) else None
@@ -144,7 +169,10 @@ class HybridRuntime:
             stages = {}
             marker = STAGE_TIMES.set(stages)
             try:
-                prediction = self.model.predict(payload)
+                if allow_empty_instruction and prompt == "":
+                    prediction = predict_empty_instruction(self.model, images)
+                else:
+                    prediction = self.model.predict(payload)
             except Exception as error:
                 log("MODEL", "infer_error", level=logging.WARNING, trace=inference_id,
                     error=type(error).__name__)
@@ -207,14 +235,7 @@ def serve(port: int):
     assets = files("agri_vla").joinpath("web")
     with ThreadingHTTPServer(("127.0.0.1", port), HybridHandler) as server:
         log("WEB", "listening", address=f"http://127.0.0.1:{port}", infer="/api/infer")
-        try:
-            runtime.publisher = CoreIoTPublisher.from_environment(ROOT)
-            if runtime.publisher:
-                runtime.publisher.start()
-        except Exception as error:
-            runtime.publisher = None
-            log("MQTT", "setup_failed", level=logging.WARNING, error=type(error).__name__,
-                dependency="paho-mqtt==2.1.0")
+        runtime.publisher = start_publisher()
         threading.Thread(target=runtime.load, daemon=True, name="agrivla-hybrid-loader").start()
         try:
             server.serve_forever(poll_interval=0.2)

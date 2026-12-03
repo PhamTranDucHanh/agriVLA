@@ -10,6 +10,10 @@
 !demos/main_orange_juice.mp4
 !demos/main_orange_juice.gif
 
+# Camera receiver source. Debug images stay local.
+!gateway/
+!gateway/gateway_receive.py
+
 # Light demo
 !my-vla-light-demo/
 !my-vla-light-demo/.gitignore
@@ -65,6 +69,7 @@
 !agri-soybean-vla/scripts/*.sh
 !agri-soybean-vla/deploy.sh
 !agri-soybean-vla/deploy_web.sh
+!agri-soybean-vla/deploy_web_v2.sh
 !agri-soybean-vla/configs/
 !agri-soybean-vla/configs/*.yaml
 !agri-soybean-vla/configs/*.json
