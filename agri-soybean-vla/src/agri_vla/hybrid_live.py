@@ -32,16 +32,22 @@ class LiveInference:
             self.black_image = "data:image/png;base64," + b64encode(buffer.getvalue()).decode("ascii")
         self.lock = Lock()
         self.instruction = ""
+        self.instruction_once = False
+        self.instruction_version = 0
+        self.running_instruction = None
         self.running = False
         self.error = None
         self.result = None
 
-    def set_instruction(self, instruction):
+    def set_instruction(self, instruction, *, once=False):
         require(isinstance(instruction, str) and len(instruction) <= 1000,
                 "Câu lệnh phải là văn bản tối đa 1.000 ký tự.")
+        require(type(once) is bool, "Trường once phải là true hoặc false.")
         instruction.encode("utf-8")  # Validate text before storing it in a UTF-8 response.
         with self.lock:
             self.instruction = instruction if instruction.strip() else ""
+            self.instruction_once = once
+            self.instruction_version += 1
 
     def status_payload(self):
         frames = self.receiver.get_frames()
@@ -51,6 +57,7 @@ class LiveInference:
                 "interval_seconds": INFERENCE_INTERVAL,
                 "frames": [str(frame.captured_at_us) if frame is not None else None for frame in frames],
                 "instruction": self.instruction,
+                "running_instruction": self.running_instruction,
                 "running": self.running,
                 "error": self.error,
                 "result": self.result,
@@ -60,9 +67,13 @@ class LiveInference:
         frames = self.receiver.get_frames()
         with self.lock:
             instruction = self.instruction
+            version = self.instruction_version
+            self.running_instruction = instruction
             self.running = True
             self.error = None
         started = time.monotonic()
+        result = None
+        error_message = None
         try:
             images = [
                 self.black_image if frame is None else "data:image/jpeg;base64," + b64encode(frame.jpeg).decode("ascii")
@@ -72,19 +83,25 @@ class LiveInference:
                                               allow_empty_instruction=True)
         except Exception as error:
             log("LIVE", "cycle_error", level=logging.WARNING, error=type(error).__name__)
-            with self.lock:
-                self.error = str(error) or type(error).__name__
-                self.running = False
-            return
-
-        with self.lock:
-            self.result = {
+            error_message = str(error) or type(error).__name__
+        else:
+            result = {
                 "prediction": prediction,
                 "instruction": instruction,
                 "captured_at_us": [str(frame.captured_at_us) if frame is not None else None for frame in frames],
                 "completed_at_ms": time.time_ns() // 1_000_000,
                 "elapsed_ms": round(1000 * (time.monotonic() - started)),
             }
+
+        with self.lock:
+            # A newer submission, even of identical text, belongs to the next cycle.
+            if self.instruction_once and self.instruction_version == version:
+                self.instruction = ""
+                self.instruction_once = False
+            if result is not None:
+                self.result = result
+            self.error = error_message
+            self.running_instruction = None
             self.running = False
 
     def run(self, stopped: Event):
@@ -133,9 +150,10 @@ def live_handler(live: LiveInference):
                 require(0 < length <= MAX_INSTRUCTION_BYTES, "Kích thước request không hợp lệ.")
                 self.connection.settimeout(5)
                 payload = json.loads(self.rfile.read(length))
-                require(isinstance(payload, dict) and set(payload) == {"instruction"},
-                        "Request cần đúng một trường instruction.")
-                live.set_instruction(payload["instruction"])
+                require(isinstance(payload, dict) and "instruction" in payload
+                        and set(payload) <= {"instruction", "once"},
+                        "Request cần trường instruction và có thể kèm once.")
+                live.set_instruction(payload["instruction"], once=payload.get("once", False))
             except TimeoutError:
                 return self.send_json(408, {"error": "Hết thời gian đọc câu lệnh."})
             except ValueError as error:

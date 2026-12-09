@@ -48,6 +48,32 @@ def test_missing_cameras_use_black_images_and_empty_text_stays_empty(live_module
     assert live.result["captured_at_us"] == [str(timestamp + 1), str(timestamp), None]
 
 
+def test_one_time_instruction_preserves_newer_submission_and_returns_to_empty(live_module):
+    receiver = SimpleNamespace(get_frames=lambda: (None, None, None))
+    command = "Tưới cả ba vùng mức 2."
+    calls = []
+
+    def predict(payload, *, allow_empty_instruction):
+        calls.append(payload["instruction"])
+        assert live.status_payload()["running_instruction"] == calls[-1]
+        if len(calls) == 1:
+            # The same command may be submitted again while the first cycle runs.
+            live.set_instruction(command, once=True)
+        return {"quantized_action": [2, 2, 2]}
+
+    runtime = SimpleNamespace(predict=predict, status_payload=lambda: {"status": "ready"})
+    live = live_module.LiveInference(receiver, runtime)
+    live.set_instruction(command, once=True)
+    live.infer_once()
+    assert live.status_payload()["instruction"] == command
+    live.infer_once()
+    state = live.status_payload()
+    assert state["instruction"] == "" and state["running_instruction"] is None
+    assert state["result"]["instruction"] == command
+    live.infer_once()
+    assert calls == [command, command, ""]
+
+
 def test_inference_keeps_ten_second_ticks_and_skips_an_overrun(live_module, monkeypatch):
     runtime = SimpleNamespace(load=lambda: None, status="ready")
     live = live_module.LiveInference(None, runtime)

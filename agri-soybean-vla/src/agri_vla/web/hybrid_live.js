@@ -3,9 +3,10 @@ const instruction = $("instruction");
 const levels = ["OFF", "LOW", "MEDIUM", "HIGH"];
 const clock = new Intl.DateTimeFormat("vi-VN", { timeStyle: "medium" });
 let savedResultTime = null;
-let editVersion = 0;
-let savedVersion = 0;
-let saves = Promise.resolve();
+let instructionState = null;
+let hasDraft = false;
+let sendingInstruction = false;
+let submissionVersion = 0;
 
 const cameras = [1, 2, 3].map((number) => {
   const card = document.createElement("article");
@@ -121,11 +122,43 @@ function showStatus(element, message) {
   if (element.textContent !== message) element.textContent = message;
 }
 
+function showInstruction() {
+  const state = instructionState;
+  if (!state) return;
+  if (!hasDraft && !sendingInstruction && instruction.value !== state.instruction) {
+    instruction.value = state.instruction;
+  }
+
+  let tone = "idle";
+  let message = "Đang chờ lượt suy luận.";
+  if (sendingInstruction) {
+    message = "Đang gửi lệnh…";
+  } else if (state.instruction) {
+    tone = hasDraft ? "idle" : "ready";
+    message = hasDraft ? "Nhấn Enter để thay lệnh đã gửi." : "Đã gửi lệnh cho lượt suy luận.";
+  } else if (state.running_instruction === "" || (!state.running && state.result?.instruction === "")) {
+    tone = "empty";
+    message = state.running ? "Đang suy luận với lệnh trống." : "Lượt vừa rồi suy luận với lệnh trống.";
+  } else if (hasDraft) {
+    message = "Nhấn Enter để gửi lệnh.";
+  } else if (state.result?.instruction) {
+    message = "Đã dùng lệnh. Có thể nhập lệnh tiếp theo.";
+  }
+  $("instructionPanel").dataset.state = tone;
+  showStatus($("instructionStatus"), message);
+}
+
 async function poll() {
-  const version = editVersion;
+  const version = sendingInstruction ? null : submissionVersion;
   const modelStatus = $("modelStatus");
   try {
     const state = await fetchJson("/api/live");
+    if (version === submissionVersion && !sendingInstruction) {
+      instructionState = state;
+      showInstruction();
+    }
+    instruction.disabled = false;
+    showResult(state.result);
     const { model, frames } = state;
     const missing = missingZones(frames);
     await Promise.all(cameras.map((camera, index) => showFrame(camera, frames[index])));
@@ -140,11 +173,6 @@ async function poll() {
     else if (state.running) cycleMessage = "Đang suy luận…";
     showStatus($("cycleStatus"), cycleMessage);
 
-    if (version === editVersion && version === savedVersion && document.activeElement !== instruction) {
-      if (instruction.value !== state.instruction) instruction.value = state.instruction;
-    }
-    instruction.disabled = false;
-    showResult(state.result);
   } catch (error) {
     modelStatus.className = "status error";
     showStatus(modelStatus.querySelector("span"), "Backend mất kết nối");
@@ -155,24 +183,38 @@ async function poll() {
 }
 
 instruction.addEventListener("input", () => {
-  const version = ++editVersion;
-  const value = instruction.value;
+  hasDraft = true;
+  $("instructionError").hidden = true;
+  showInstruction();
+});
+
+instruction.addEventListener("keydown", async (event) => {
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  if (instruction.disabled || sendingInstruction || event.repeat) return;
+
+  const value = instruction.value.trim() ? instruction.value : "";
   const errorMessage = $("instructionError");
-  saves = saves.then(async () => {
-    if (version !== editVersion) return;
-    try {
-      await fetchJson("/api/instruction", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ instruction: value }),
-      });
-      savedVersion = version;
-      errorMessage.hidden = true;
-    } catch (error) {
-      errorMessage.textContent = `Chưa lưu được câu lệnh. ${error.message}`;
-      errorMessage.hidden = false;
-    }
-  });
+  submissionVersion += 1;
+  sendingInstruction = true;
+  hasDraft = false;
+  errorMessage.hidden = true;
+  showInstruction();
+  try {
+    await fetchJson("/api/instruction", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ instruction: value, once: true }),
+    });
+    instructionState = { ...instructionState, instruction: value };
+  } catch (error) {
+    hasDraft = true;
+    errorMessage.textContent = `Chưa gửi được câu lệnh. ${error.message}`;
+    errorMessage.hidden = false;
+  } finally {
+    sendingInstruction = false;
+    showInstruction();
+  }
 });
 
 poll();

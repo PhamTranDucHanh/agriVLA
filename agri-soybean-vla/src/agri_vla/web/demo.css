@@ -25,6 +25,20 @@ h1 { margin: 0; font-size: clamp(38px, 7vw, 76px); line-height: .98; letter-spac
 .status i { width: 9px; height: 9px; border-radius: 50%; background: #e9bd50; box-shadow: 0 0 0 4px #e9bd5025; }
 .status.ready i { background: #9bdd70; box-shadow: 0 0 0 4px #9bdd7025; }
 .status.error i { background: #f27b6e; }
+.live-hero {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  grid-template-areas: "brand copy status";
+  align-items: center;
+  gap: 20px;
+  padding-block: 12px;
+}
+.live-hero .brand { grid-area: brand; margin: 0; font-size: 13px; }
+.live-hero .hero-copy { grid-area: copy; max-width: none; }
+.live-hero .eyebrow { margin-bottom: 2px; font-size: 10px; }
+.live-hero h1 { font-size: clamp(23px, 3vw, 30px); line-height: 1.06; letter-spacing: -.035em; }
+.live-hero .hero-copy > p:last-child { margin-top: 4px; font-size: 13px; }
+.live-hero .status { grid-area: status; margin: 0; padding: 5px 10px; font-size: 12px; }
 main { width: min(1180px, calc(100% - 30px)); margin: 28px auto 70px; }
 .panel, .notice { margin-bottom: 20px; border: 1px solid var(--line); border-radius: 18px; background: var(--paper); box-shadow: 0 14px 40px #1833280b; }
 .panel { padding: 26px; }
@@ -52,6 +66,28 @@ select { margin-left: 5px; padding: 6px 8px; border: 1px solid var(--line); bord
 .fine-print { margin: 14px 0 0; color: var(--muted); font-size: 12px; }
 textarea { width: 100%; resize: vertical; padding: 17px; border: 1px solid #bfc9bf; border-radius: 12px; outline: none; background: white; color: var(--ink); font-size: 17px; }
 textarea:focus { border-color: var(--forest-2); box-shadow: 0 0 0 3px #1b4d3a18; }
+.live-instruction textarea { display: block; padding: 12px 14px; font-size: 16px; }
+.live-instruction kbd {
+  padding: 2px 6px;
+  border: 1px solid #cbd5c8;
+  border-radius: 5px;
+  background: #f1f5ef;
+  color: var(--forest-2);
+  font: 700 12px/1.5 ui-monospace, monospace;
+}
+.instruction-status { min-height: 1.5em; margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+.live-instruction[data-state="ready"] textarea {
+  border-color: #468058;
+  background: #f4faf5;
+  box-shadow: 0 0 0 2px #46805824;
+}
+.live-instruction[data-state="ready"] .instruction-status { color: var(--forest-2); }
+.live-instruction[data-state="empty"] textarea {
+  border-color: var(--red);
+  background: #fff9f8;
+  box-shadow: 0 0 0 2px #a73d3520;
+}
+.live-instruction[data-state="empty"] .instruction-status { color: var(--red); }
 .prompt-actions { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 13px; }
 .examples { display: flex; flex-wrap: wrap; gap: 7px; }
 .examples button { padding: 7px 10px; border: 1px solid var(--line); border-radius: 999px; background: #f5f7f0; color: var(--forest-2); cursor: pointer; }
@@ -82,4 +118,11 @@ footer { display: flex; justify-content: space-between; padding: 22px max(22px, 
   .section-title p { text-align: left; }
   .brand { margin-bottom: 32px; }
   .panel { padding: 19px; }
+}
+@media (max-width: 620px) {
+  .live-hero {
+    grid-template-columns: 1fr auto;
+    grid-template-areas: "brand status" "copy copy";
+    gap: 8px 12px;
+  }
 }
