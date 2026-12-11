@@ -1,4 +1,4 @@
-"""Serve live camera frames and run Hybrid inference every ten seconds."""
+"""Serve live camera frames and run irrigation inference every ten seconds."""
 
 import argparse
 from base64 import b64encode
@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 from gateway.gateway_receive import BIND_ADDRESS, CAMERA_PATHS, PORT, Receiver, send_frame
 from PIL import Image
 
+from speech.speech_transcribe import Transcriber, handle_transcribe
+
 from .dataset import require
 from .demo_server import handler_for
 from .deploy_log import configure, log
@@ -24,9 +26,10 @@ MAX_INSTRUCTION_BYTES = 16 * 1024
 
 
 class LiveInference:
-    def __init__(self, receiver: Receiver, runtime: HybridRuntime):
+    def __init__(self, receiver: Receiver, runtime, *, require_instruction=False):
         self.receiver = receiver
         self.runtime = runtime
+        self.require_instruction = require_instruction
         with BytesIO() as buffer:
             Image.new("RGB", (256, 256), (0, 0, 0)).save(buffer, format="PNG")
             self.black_image = "data:image/png;base64," + b64encode(buffer.getvalue()).decode("ascii")
@@ -52,7 +55,7 @@ class LiveInference:
     def status_payload(self):
         frames = self.receiver.get_frames()
         with self.lock:
-            return {
+            payload = {
                 "model": self.runtime.status_payload(),
                 "interval_seconds": INFERENCE_INTERVAL,
                 "frames": [str(frame.captured_at_us) if frame is not None else None for frame in frames],
@@ -62,10 +65,15 @@ class LiveInference:
                 "error": self.error,
                 "result": self.result,
             }
+            if self.require_instruction:
+                payload["waiting_for_instruction"] = not self.instruction
+            return payload
 
     def infer_once(self):
         frames = self.receiver.get_frames()
         with self.lock:
+            if self.require_instruction and not self.instruction:
+                return
             instruction = self.instruction
             version = self.instruction_version
             self.running_instruction = instruction
@@ -79,8 +87,11 @@ class LiveInference:
                 self.black_image if frame is None else "data:image/jpeg;base64," + b64encode(frame.jpeg).decode("ascii")
                 for frame in frames
             ]
-            prediction = self.runtime.predict({"instruction": instruction, "images": images},
-                                              allow_empty_instruction=True)
+            payload = {"instruction": instruction, "images": images}
+            if self.require_instruction:
+                prediction = self.runtime.predict(payload)
+            else:
+                prediction = self.runtime.predict(payload, allow_empty_instruction=True)
         except Exception as error:
             log("LIVE", "cycle_error", level=logging.WARNING, error=type(error).__name__)
             error_message = str(error) or type(error).__name__
@@ -118,7 +129,7 @@ class LiveInference:
             stopped.wait(max(0, next_tick - time.monotonic()))
 
 
-def live_handler(live: LiveInference):
+def live_handler(live: LiveInference, transcriber=None):
     assets = files("agri_vla").joinpath("web")
     routes = {
         "/": ("hybrid_live.html", "text/html; charset=utf-8"),
@@ -135,13 +146,18 @@ def live_handler(live: LiveInference):
                 return self.send_json(200, live.runtime.status_payload())
             if path in CAMERA_PATHS:
                 return send_frame(self, live.receiver.get_frame(CAMERA_PATHS[path]))
+            if path == "/api/speech":
+                return self.send_json(200, {"available": bool(transcriber and transcriber.available)})
             if path in routes:
                 name, content_type = routes[path]
                 return self.send_bytes(200, assets.joinpath(name).read_bytes(), content_type)
             return self.send_json(404, {"error": "Not found"})
 
         def do_POST(self):
-            if urlsplit(self.path).path != "/api/instruction":
+            path = urlsplit(self.path).path
+            if path == "/api/transcribe":
+                return handle_transcribe(self, transcriber)
+            if path != "/api/instruction":
                 return self.send_json(404, {"error": "Not found"})
             try:
                 require(self.headers.get_content_type() == "application/json",
@@ -166,19 +182,18 @@ def live_handler(live: LiveInference):
     return Handler
 
 
-def serve(web_port: int, gateway_bind: str, gateway_port: int):
-    runtime = HybridRuntime()
+def serve(web_port: int, gateway_bind: str, gateway_port: int, runtime, *, require_instruction=False):
     stopped = Event()
     with Receiver((gateway_bind, gateway_port), None) as receiver:
-        live = LiveInference(receiver, runtime)
-        with ThreadingHTTPServer(("127.0.0.1", web_port), live_handler(live)) as web:
+        live = LiveInference(receiver, runtime, require_instruction=require_instruction)
+        with ThreadingHTTPServer(("127.0.0.1", web_port), live_handler(live, Transcriber())) as web:
             log("CAMERA", "listening", address=f"http://{gateway_bind}:{receiver.server_port}",
                 paths=list(CAMERA_PATHS))
             log("WEB", "listening", address=f"http://127.0.0.1:{web.server_port}",
                 interval_seconds=INFERENCE_INTERVAL)
             runtime.publisher = start_publisher()
             camera_thread = Thread(target=receiver.serve_forever, name="camera-receiver")
-            worker = Thread(target=live.run, args=(stopped,), name="hybrid-inference")
+            worker = Thread(target=live.run, args=(stopped,), name="live-inference")
             camera_thread.start()
             try:
                 worker.start()
@@ -198,6 +213,10 @@ def serve(web_port: int, gateway_bind: str, gateway_port: int):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", choices=("hybrid", "smolvla-9000"), default="hybrid",
+                        help="Model cho web camera trực tiếp")
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda",
+                        help="Thiết bị chạy SmolVLA native")
     parser.add_argument("--port", type=int, default=8002, help="Cổng web localhost")
     parser.add_argument("--gateway-bind", default=BIND_ADDRESS, help="IP nhận ảnh từ camera")
     parser.add_argument("--gateway-port", type=int, default=PORT, help="Cổng nhận ảnh từ camera")
@@ -205,8 +224,15 @@ def main():
     if not all(1024 <= port <= 65535 for port in (args.port, args.gateway_port)):
         parser.error("Cổng phải trong khoảng 1024–65535.")
     configure()
+    native = args.model == "smolvla-9000"
+    if native:
+        from .native_live import NativeLiveRuntime
+
+        runtime = NativeLiveRuntime(args.device)
+    else:
+        runtime = HybridRuntime()
     try:
-        serve(args.port, args.gateway_bind, args.gateway_port)
+        serve(args.port, args.gateway_bind, args.gateway_port, runtime, require_instruction=native)
     except OSError as error:
         log("LIVE", "startup_error", level=logging.ERROR, error=str(error),
             web_port=args.port, gateway=f"{args.gateway_bind}:{args.gateway_port}")

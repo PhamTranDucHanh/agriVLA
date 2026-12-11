@@ -83,7 +83,7 @@ function showResult(result) {
     if (savedResultTime === null) return;
     savedResultTime = null;
     $("quantizedAction").textContent = "N/A";
-    $("predictedRequest").textContent = "N/A";
+    $("modelDetail").textContent = "N/A";
     $("usedInstruction").textContent = "N/A";
     $("resultTime").hidden = true;
     $("valveResults").hidden = true;
@@ -94,7 +94,9 @@ function showResult(result) {
   const prediction = result.prediction;
   const actions = prediction.quantized_action;
   $("quantizedAction").textContent = `[${actions.join(", ")}]`;
-  $("predictedRequest").textContent = prediction.request_id;
+  $("modelDetail").textContent = prediction.continuous_action
+    ? `[${prediction.continuous_action.map((value) => value.toFixed(3)).join(", ")}]`
+    : prediction.request_id;
   $("usedInstruction").textContent = result.instruction || "(trống)";
   const missing = missingZones(result.captured_at_us);
   const fallback = missing.length ? ` · Dùng ảnh đen ở vùng ${missing.join(", ")}` : "";
@@ -109,9 +111,12 @@ function showResult(result) {
     const level = document.createElement("div");
     level.className = "level";
     level.textContent = `${levels[action]} · ${action}`;
-    const wilt = document.createElement("p");
-    wilt.textContent = `Héo dự đoán ${prediction.predicted_wilt[index]}/4`;
-    card.append(heading, level, wilt);
+    card.append(heading, level);
+    if (prediction.predicted_wilt) {
+      const wilt = document.createElement("p");
+      wilt.textContent = `Héo dự đoán ${prediction.predicted_wilt[index]}/4`;
+      card.append(wilt);
+    }
     return card;
   });
   $("valveResults").replaceChildren(...cards);
@@ -160,6 +165,9 @@ async function poll() {
     instruction.disabled = false;
     showResult(state.result);
     const { model, frames } = state;
+    const native = Boolean(model.model_name);
+    showStatus($("liveModelName"), `${model.model_name || "Hybrid Full TRAIN"} · ${model.device.toUpperCase()}`);
+    showStatus($("modelDetailLabel"), native ? "Action liên tục" : "Yêu cầu model đọc được");
     const missing = missingZones(frames);
     await Promise.all(cameras.map((camera, index) => showFrame(camera, frames[index])));
     showStatus($("cameraStatus"), missing.length ? `Dùng ảnh đen cho vùng ${missing.join(", ")}.` : "Đã nhận đủ ba camera.");
@@ -171,6 +179,7 @@ async function poll() {
     if (model.error || state.error) cycleMessage = model.error || state.error;
     else if (model.status !== "ready") cycleMessage = "Đang chờ model.";
     else if (state.running) cycleMessage = "Đang suy luận…";
+    else if (state.waiting_for_instruction) cycleMessage = "Đang chờ câu lệnh.";
     showStatus($("cycleStatus"), cycleMessage);
 
   } catch (error) {
@@ -191,7 +200,7 @@ instruction.addEventListener("input", () => {
 instruction.addEventListener("keydown", async (event) => {
   if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
-  if (instruction.disabled || sendingInstruction || event.repeat) return;
+  if (instruction.disabled || instruction.readOnly || sendingInstruction || event.repeat) return;
 
   const value = instruction.value.trim() ? instruction.value : "";
   const errorMessage = $("instructionError");
@@ -204,7 +213,7 @@ instruction.addEventListener("keydown", async (event) => {
     await fetchJson("/api/instruction", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ instruction: value, once: true }),
+      body: JSON.stringify({ instruction: value, once: false }),
     });
     instructionState = { ...instructionState, instruction: value };
   } catch (error) {
@@ -218,3 +227,98 @@ instruction.addEventListener("keydown", async (event) => {
 });
 
 poll();
+
+const micButton = $("micButton");
+const idlePlaceholder = instruction.placeholder;
+let recorder = null;
+
+function setMic(state, placeholder = idlePlaceholder) {
+  micButton.dataset.state = state;
+  micButton.disabled = state === "busy";
+  micButton.setAttribute("aria-label", state === "recording" ? "Dừng thu âm" : "Thu âm câu lệnh");
+  instruction.readOnly = state !== "idle";
+  instruction.placeholder = placeholder;
+}
+
+function toWav(samples, rate) {
+  const view = new DataView(new ArrayBuffer(44 + samples.length * 2));
+  const text = (at, value) => [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  text(0, "RIFF"); view.setUint32(4, 36 + samples.length * 2, true); text(8, "WAVEfmt ");
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  text(36, "data"); view.setUint32(40, samples.length * 2, true);
+  samples.forEach((s, i) => view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, s)) * 32767, true));
+  return new Blob([view], { type: "audio/wav" });
+}
+
+async function convertToWav(blob) {
+  const context = new AudioContext();
+  try {
+    const decoded = await context.decodeAudioData(await blob.arrayBuffer());
+    const offline = new OfflineAudioContext(1, Math.ceil(decoded.duration * 16000), 16000);
+    const source = offline.createBufferSource();
+    source.buffer = decoded;
+    source.connect(offline.destination);
+    source.start();
+    return toWav((await offline.startRendering()).getChannelData(0), 16000);
+  } finally {
+    context.close();
+  }
+}
+
+function showMicError(message) {
+  $("instructionError").textContent = message;
+  $("instructionError").hidden = false;
+}
+
+async function startRecording() {
+  let stream;
+  micButton.disabled = true;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const chunks = [];
+    const previous = { value: instruction.value, draft: hasDraft };
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = (event) => chunks.push(event.data);
+    recorder.onstop = async () => {
+      clearTimeout(timer);
+      stream.getTracks().forEach((track) => track.stop());
+      setMic("busy", "Đang chuyển giọng nói thành chữ…");
+      try {
+        const body = await convertToWav(new Blob(chunks, { type: recorder.mimeType }));
+        const { text } = await fetchJson("/api/transcribe", {
+          method: "POST", headers: { "Content-Type": "audio/wav" }, body,
+        });
+        if (!text) throw new Error("Không nghe được câu lệnh.");
+        instruction.value = text;
+      } catch (error) {
+        instruction.value = previous.value;
+        hasDraft = previous.draft;
+        showMicError(error.message);
+      }
+      setMic("idle");
+      instruction.focus();
+      showInstruction();
+    };
+    recorder.start();
+    const timer = setTimeout(() => recorder.state === "recording" && recorder.stop(), 15000);
+    hasDraft = true;          // không cho vòng poll ghi đè ô lệnh
+    instruction.value = "";
+    $("instructionError").hidden = true;
+    setMic("recording", "Đang nghe…");
+  } catch {
+    stream?.getTracks().forEach((track) => track.stop());
+    setMic("idle");
+    showMicError("Không mở được micro. Hãy kiểm tra quyền của trình duyệt.");
+  }
+}
+
+micButton.addEventListener("click", () => {
+  if (recorder?.state === "recording") recorder.stop();
+  else if (micButton.dataset.state === "idle") startRecording();
+});
+
+fetchJson("/api/speech")
+  .then(({ available }) => { micButton.disabled = !available; })
+  .catch(() => { });

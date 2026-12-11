@@ -74,6 +74,37 @@ def test_one_time_instruction_preserves_newer_submission_and_returns_to_empty(li
     assert calls == [command, command, ""]
 
 
+def test_native_waits_for_an_instruction_and_consumes_it_once(live_module):
+    photos = (SimpleNamespace(captured_at_us=100, jpeg=b"one"), None,
+              SimpleNamespace(captured_at_us=102, jpeg=b"three"))
+    receiver = SimpleNamespace(get_frames=lambda: photos)
+    calls = []
+    prediction = {"quantized_action": [2, 0, 1], "continuous_action": [1.9, 0.2, 0.9]}
+
+    def predict(payload):
+        calls.append(payload)
+        return prediction
+
+    runtime = SimpleNamespace(predict=predict, status_payload=lambda: {"status": "ready"})
+    live = live_module.LiveInference(receiver, runtime, require_instruction=True)
+    live.infer_once()
+    assert not calls
+    assert live.status_payload()["waiting_for_instruction"]
+
+    command = "Tưới cả ba vùng mức 2."
+    live.set_instruction(command, once=True)
+    live.infer_once()
+    live.infer_once()
+
+    assert len(calls) == 1 and calls[0]["instruction"] == command
+    image_one, missing_image, image_three = calls[0]["images"]
+    assert base64.b64decode(image_one.split(",", 1)[1]) == b"one"
+    assert missing_image == live.black_image
+    assert base64.b64decode(image_three.split(",", 1)[1]) == b"three"
+    assert live.status_payload()["waiting_for_instruction"]
+    assert live.result["prediction"] == prediction
+
+
 def test_inference_keeps_ten_second_ticks_and_skips_an_overrun(live_module, monkeypatch):
     runtime = SimpleNamespace(load=lambda: None, status="ready")
     live = live_module.LiveInference(None, runtime)

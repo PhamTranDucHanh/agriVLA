@@ -14,6 +14,9 @@
 !gateway/
 !gateway/gateway_receive.py
 
+!speech/
+!speech/speech_transcribe.py
+
 # Light demo
 !my-vla-light-demo/
 !my-vla-light-demo/.gitignore

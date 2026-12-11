@@ -10,7 +10,8 @@ if [[ ! -x "$PYTHON" ]]; then
 fi
 
 cd "$MODULE_DIR/.."
-export CUDA_VISIBLE_DEVICES="" HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 export HF_DATASETS_OFFLINE=1 TOKENIZERS_PARALLELISM=false
 export AGRI_MQTT_ENABLED="${AGRI_MQTT_ENABLED:-1}"
-exec "$PYTHON" -B -u -m agri_vla.hybrid_live --port "${AGRI_PORT:-8002}" "$@"
+exec "$PYTHON" -B -u -m agri_vla.hybrid_live --model smolvla-9000 \
+  --device "${AGRI_DEVICE:-cuda}" --port "${AGRI_PORT:-8002}" "$@"
